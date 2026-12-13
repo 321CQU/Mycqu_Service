@@ -22,6 +22,7 @@ jobs:
           mkdir "$RUNNER_TEMP/context"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/context"
           cd "$RUNNER_TEMP/context"
-          docker buildx build --platform linux/amd64 --load -t "baseline:7d038abe5ca77d33704e3e9141a9365a43f7fe90" .
+          sed 's|^FROM docker.1ms.run/lukemathwalker/|FROM docker.io/lukemathwalker/|' Dockerfile > "$RUNNER_TEMP/rust.Dockerfile"
+          docker buildx build -f "$RUNNER_TEMP/rust.Dockerfile" --platform linux/amd64 --load -t "baseline:7d038abe5ca77d33704e3e9141a9365a43f7fe90" .
           docker run --rm --network none --entrypoint sha256sum baseline:7d038abe5ca77d33704e3e9141a9365a43f7fe90 /usr/local/bin/mycqu_service | tee "$RUNNER_TEMP/hash"
           grep -q "^abd9baf0251d15a10319a305c2161e03b3713221581699db77fcfaddefede0a0 " "$RUNNER_TEMP/hash"
