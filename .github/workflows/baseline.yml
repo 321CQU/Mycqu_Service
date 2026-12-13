@@ -1,0 +1,27 @@
+name: Verify production baseline
+"on":
+  push:
+    branches: ["ci/build-baseline-1213"]
+    paths: [".github/workflows/baseline.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '7d038abe5ca77d33704e3e9141a9365a43f7fe90'
+          persist-credentials: false
+      - name: Build and compare locally on runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "7d038abe5ca77d33704e3e9141a9365a43f7fe90"
+          mkdir "$RUNNER_TEMP/context"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/context"
+          cd "$RUNNER_TEMP/context"
+          docker buildx build --platform linux/amd64 --load -t "baseline:7d038abe5ca77d33704e3e9141a9365a43f7fe90" .
+          docker run --rm --network none --entrypoint sha256sum baseline:7d038abe5ca77d33704e3e9141a9365a43f7fe90 /usr/local/bin/mycqu_service | tee "$RUNNER_TEMP/hash"
+          grep -q "^abd9baf0251d15a10319a305c2161e03b3713221581699db77fcfaddefede0a0 " "$RUNNER_TEMP/hash"
