@@ -1,0 +1,90 @@
+name: Publish private image
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: publish-private
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == '321CQU/Mycqu_Service' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAGE: ghcr.io/321cqu/mycqu-service
+      PACKAGE: orgs/321CQU/packages/container/mycqu-service
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '${{ github.sha }}'
+          persist-credentials: false
+      - name: Prepare main source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          echo "REV=$sha" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/context"
+          git archive HEAD -- . ':!.github' | tar -x -C "$RUNNER_TEMP/context"
+      - name: Verify private package ownership
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh api "$PACKAGE" > "$RUNNER_TEMP/package.json"; then
+            echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            trap 'docker logout ghcr.io' EXIT
+            printf 'FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/%s"\n' "$GITHUB_REPOSITORY" | docker build -t "$IMAGE:registry-check" -
+            docker push "$IMAGE:registry-check"
+          fi
+          for i in {1..6}; do
+            if gh api "$PACKAGE" > "$RUNNER_TEMP/package.json"; then break; fi
+            sleep 4
+          done
+          jq '{visibility,repository:.repository.full_name}' "$RUNNER_TEMP/package.json"
+          jq -e '.visibility=="private" and .repository.full_name==env.GITHUB_REPOSITORY' "$RUNNER_TEMP/package.json" | grep -x true
+      - name: Build and check image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/context"
+          sed 's|^FROM docker.1ms.run/lukemathwalker/|FROM docker.io/lukemathwalker/|' Dockerfile > "$RUNNER_TEMP/rust.Dockerfile"
+          docker buildx build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$REV" -f "$RUNNER_TEMP/rust.Dockerfile" --platform linux/amd64 --load -t "candidate:$REV" .
+          docker image inspect "candidate:$REV" --format "{{.Architecture}}" | grep -x amd64
+          docker run --rm --network none --entrypoint /usr/bin/test "candidate:$REV" -x /usr/local/bin/mycqu_service
+      - name: Publish SHA tag and verify digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "$PACKAGE" | jq -e '.visibility=="private" and .repository.full_name==env.GITHUB_REPOSITORY' | grep -x true
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          tag="$IMAGE:sha-$REV"
+          if docker manifest inspect "$tag" >/dev/null 2>"$RUNNER_TEMP/inspect.err"; then
+            docker pull "$tag"
+            test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$REV"
+          else
+            grep -Ei 'not found|manifest unknown|no such manifest|404' "$RUNNER_TEMP/inspect.err" || { cat "$RUNNER_TEMP/inspect.err"; exit 1; }
+            docker tag "candidate:$REV" "$tag"
+            docker push "$tag"
+          fi
+          digest() { docker buildx imagetools inspect "$1" | awk '$1=="Digest:" {print $2}'; }
+          hash=$(digest "$tag")
+          [[ "$hash" =~ ^sha256:[a-f0-9]{64}$ ]]
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head" == "$REV" ]]; then
+            docker tag "$tag" "$IMAGE:main"
+            docker push "$IMAGE:main"
+            test "$(digest "$IMAGE:main")" = "$hash"
+            echo "Verified main $hash"
+          fi
+          gh api "$PACKAGE" | jq -e '.visibility=="private"' | grep -x true
+          echo "Verified private $tag $hash" | tee -a "$GITHUB_STEP_SUMMARY"
