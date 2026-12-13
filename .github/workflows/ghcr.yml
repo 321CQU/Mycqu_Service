@@ -1,7 +1,7 @@
 name: Publish private image
 "on":
   push:
-    branches: [ci/ghcr-images-1213]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == '321CQU/Mycqu_Service' && github.ref == 'refs/heads/ci/ghcr-images-1213'
+    if: github.repository == '321CQU/Mycqu_Service' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -20,14 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: 'main'
+          ref: '${{ github.sha }}'
           persist-credentials: false
       - name: Prepare main source
         shell: bash
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
-          test "$sha" = "7d038abe5ca77d33704e3e9141a9365a43f7fe90"
+          test "$sha" = "$GITHUB_SHA"
           echo "REV=$sha" >> "$GITHUB_ENV"
           mkdir "$RUNNER_TEMP/context"
           git archive HEAD -- . ':!.github' | tar -x -C "$RUNNER_TEMP/context"
@@ -56,8 +56,8 @@ jobs:
           cd "$RUNNER_TEMP/context"
           sed 's|^FROM docker.1ms.run/lukemathwalker/|FROM docker.io/lukemathwalker/|' Dockerfile > "$RUNNER_TEMP/rust.Dockerfile"
           docker buildx build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$REV" -f "$RUNNER_TEMP/rust.Dockerfile" --platform linux/amd64 --load -t "candidate:$REV" .
-          docker run --rm --network none --entrypoint sha256sum candidate:$REV /usr/local/bin/mycqu_service | tee "$RUNNER_TEMP/hash"
-          grep -q "^abd9baf0251d15a10319a305c2161e03b3713221581699db77fcfaddefede0a0 " "$RUNNER_TEMP/hash"
+          docker image inspect "candidate:$REV" --format "{{.Architecture}}" | grep -x amd64
+          docker run --rm --network none --entrypoint /usr/bin/test "candidate:$REV" -x /usr/local/bin/mycqu_service
       - name: Publish SHA tag and verify digest
         env:
           GH_TOKEN: ${{ github.token }}
